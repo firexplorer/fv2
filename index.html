@@ -635,7 +635,8 @@ function renderDashboard(d){
   set('hdr-date',MONTHS[now.getMonth()].toUpperCase()+' '+now.getFullYear());
   const karSign=d.thisKar>=0?'+':'';
   const karStr=karSign+fNum(d.thisKar)+' \u20ba';
-  document.title='\uD83D\uDD25 '+fNum(d.cur)+' \u20ba  \u00b7  Ay: '+karStr;
+  const ayKarStr=(d.thisKar>=0?'+':'')+fNum(d.thisKar)+' ('+fPct(d.thisKarPct)+')';
+  document.title=fNum(d.cur)+' \u20ba / '+ayKarStr;
   renderKPIs(d);renderFire(d);renderPie(d);
   renderBuAy(d);renderTrend(d);renderBench(d);renderKarBar(d);renderAssets(d);
 }
