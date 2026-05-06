@@ -514,7 +514,6 @@ function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows]
     .map(r=>({name:String(r[0]||'').trim(),val:parseNum(r[1])}))
     .filter(x=>x.name&&x.val!==null&&x.val>0&&!['VARLIK','TOPLAM','AD'].includes(normStr(x.name)))
     .sort((a,b)=>b.val-a.val);
-  const totalPortfoy=categories.reduce((s,c)=>s+c.val,0)||cur||1;
   // VARLIK columns: A=0:ticker, B=1:kat, C=2:adet, D=3:alış, E=4:alışTL, F=5:tarih,
   //                 G=6:güncelFiyat, H=7:gunlukGetiri, I=8:aylikGetiri, J=9:val,
   //                 K=10:gun, L=11:gainTL, M=12:pct
@@ -528,6 +527,11 @@ function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows]
       gun:parseNum(r[10]),gainTL:parseNum(r[11]),pct:parseNum(r[12])
     }))
     .filter(x=>x.ticker&&x.val!==null&&x.val>0&&!['TOPLAM','BES','YH','BHS','VARLIK'].includes(normStr(x.ticker)));
+  // Total portfolio: prefer asset value sum (internally consistent with table),
+  // fall back to categories sum, then KPI cur, finally 1.
+  const assetTotalVal=rawAssets.reduce((s,a)=>s+(a.val||0),0);
+  const catTotalVal=categories.reduce((s,c)=>s+c.val,0);
+  const totalPortfoy=assetTotalVal||catTotalVal||cur||1;
   const groupMap={};
   for(const a of rawAssets){
     if(!groupMap[a.ticker])groupMap[a.ticker]={ticker:a.ticker,kat:a.kat,val:0,gainTL:0,gunlukGetiriTL:0,aylikGetiriTL:0,positions:[]};
@@ -681,7 +685,11 @@ function matchCatAssets(catName){
 // ── Pie render (with drilldown onClick) ──────────────────────────────────────
 function renderPie(d){
   _categoriesData=d.categories||[];
-  _totalPortfoy=_categoriesData.reduce((s,c)=>s+c.val,0)||d.cur||1;
+  // Use asset values sum first for portfolio share (consistent with table),
+  // fall back to categories sum or cur
+  const assetSum=(d.assets||[]).reduce((s,a)=>s+(a.val||0),0);
+  const catSum=_categoriesData.reduce((s,c)=>s+c.val,0);
+  _totalPortfoy=assetSum||catSum||d.cur||1;
   const cats=_categoriesData.filter(c=>c.val>0);
   const tot=cats.reduce((s,c)=>s+c.val,0)||1;
   if(charts.pie)charts.pie.destroy();
