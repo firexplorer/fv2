@@ -485,12 +485,14 @@ async function loadFromSheets(){
     const q=`key=${API_KEY}&valueRenderOption=FORMATTED_VALUE`;
     // VARLIK A:M  → A:Varlık, B:Sınıf, C:Adet, D:Alış, E:Alış TL, F:Tarih,
     //               G:Güncel, H:G.Getiri, I:A.Getiri, J:Tutar, K:Gün, L:Getiri TL, M:Getiri %
-    const ranges=['KPI!A:B','PORTFOY!A:B','VARLIK!A:M','GERPLAN!A:N','BENCH!A:B','KAR!A:Z','TABLE!C6'];
+    const ranges=['KPI!A:B','PORTFOY!A:B','VARLIK!A:M','GERPLAN!A:N','BENCH!A:B','KAR!A:Z','TABLE!A1:N17'];
     const jsons=await Promise.all(ranges.map(r=>fetch(`${base}/${encodeURIComponent(r)}?${q}`).then(x=>x.json())));
     for(const j of jsons)if(j.error)throw new Error(j.error.message);
     const vals=jsons.map(j=>j.values||[]);
-    const tableC6=vals[6]&&vals[6][0]?parseNum(vals[6][0][0]):null;
-    const data=parseAll(vals.slice(0,6),tableC6);
+    const tableRows=vals[6]||[];
+    // fireSpeed was at TABLE!C6 → row 6 (index 5), column C (index 2)
+    const tableC6=(tableRows[5]&&tableRows[5][2]!==undefined)?parseNum(tableRows[5][2]):null;
+    const data=parseAll(vals.slice(0,6),tableC6,tableRows);
     $('loader').classList.add('hidden');renderDashboard(data);
   }catch(err){
     $('loader').classList.add('hidden');
@@ -499,7 +501,7 @@ async function loadFromSheets(){
   }
 }
 
-function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows],tableC6){
+function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows],tableC6,tableRows){
   const kv=i=>{const r=kpiRows[i];if(!r)return 0;const v=parseNum(r[1]);return v!==null?v:0;};
   const cur=kv(0),curChangeTL=kv(1),prev=cur-curChangeTL;
   const totalUSD=kv(3),usdChange=kv(4),prevUSD=totalUSD-usdChange;
@@ -510,7 +512,7 @@ function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows]
   const thisKar=kv(14),thisKarPct=kv(15),thisBir=kv(16),growThis=kv(17);
   const dolKar=kv(18),dolKarPct=kv(19);
   const fireSpeed=tableC6!==null?tableC6:null;
-  const categories=(portfoyRows||[]).slice(1)
+  const sheetCategories=(portfoyRows||[]).slice(1)
     .map(r=>({name:String(r[0]||'').trim(),val:parseNum(r[1])}))
     .filter(x=>x.name&&x.val!==null&&x.val>0&&!['VARLIK','TOPLAM','AD'].includes(normStr(x.name)))
     .sort((a,b)=>b.val-a.val);
@@ -527,11 +529,27 @@ function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows]
       gun:parseNum(r[10]),gainTL:parseNum(r[11]),pct:parseNum(r[12])
     }))
     .filter(x=>x.ticker&&x.val!==null&&x.val>0&&!['TOPLAM','BES','YH','BHS','VARLIK'].includes(normStr(x.ticker)));
-  // Total portfolio: prefer asset value sum (internally consistent with table),
-  // fall back to categories sum, then KPI cur, finally 1.
+  // Totals: prefer asset value sum (internally consistent with table)
   const assetTotalVal=rawAssets.reduce((s,a)=>s+(a.val||0),0);
-  const catTotalVal=categories.reduce((s,c)=>s+c.val,0);
-  const totalPortfoy=assetTotalVal||catTotalVal||cur||1;
+  const sheetCatSum=sheetCategories.reduce((s,c)=>s+c.val,0);
+  const totalPortfoy=assetTotalVal||sheetCatSum||cur||1;
+  // Categories: trust PORTFOY sheet only if its sum is in the same ballpark as
+  // the asset table (≥ 50%). Otherwise derive categories from rawAssets `kat`
+  // field — this guarantees the pie chart always matches what's in the table.
+  let categories;
+  if(assetTotalVal>0 && sheetCatSum<assetTotalVal*0.5){
+    const catMap={};
+    for(const a of rawAssets){
+      const k=(String(a.kat||'').trim())||'Di\u011fer';
+      catMap[k]=(catMap[k]||0)+(a.val||0);
+    }
+    categories=Object.entries(catMap)
+      .map(([name,val])=>({name,val}))
+      .filter(x=>x.val>0)
+      .sort((a,b)=>b.val-a.val);
+  } else {
+    categories=sheetCategories;
+  }
   const groupMap={};
   for(const a of rawAssets){
     if(!groupMap[a.ticker])groupMap[a.ticker]={ticker:a.ticker,kat:a.kat,val:0,gainTL:0,gunlukGetiriTL:0,aylikGetiriTL:0,positions:[]};
@@ -582,7 +600,21 @@ function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows]
     const kar=km.kar||0;
     return {date:g.label,total:g.total,kar,karPct:prevTotal>0?kar/prevTotal:0,birAy:km.birikim||0};
   });
-  return {cur,prev,base,totalUSD,prevUSD,totalKar,avgKar,thisKar,totalKarPct,avgKarPct,thisKarPct,totalBir,avgBir,thisBir,growTotal,growThis,dolKar,dolKarPct,fireSpeed,categories,assets,totalGainTL,benchmarks,months,planRows:planRowsParsed,karMonths};
+  // ── USD timeline from TABLE sheet ──
+  // Row 5 in TABLE: "TOPLAM TUTAR ($)". Column D (idx 3) = Baseline, E+ (idx 4+) = months.
+  let usdBaseline=null, usdMonthly=[];
+  if(tableRows&&tableRows.length){
+    const usdRow=tableRows.find(r=>r&&r[0]&&/TOPLAM\s*TUTAR.*\$|TUTAR.*\(\s*\$\s*\)|USD\s*TUTAR/i.test(String(r[0])));
+    if(usdRow){
+      usdBaseline=parseNum(usdRow[3]);
+      for(let i=4;i<usdRow.length;i++){
+        const v=parseNum(usdRow[i]);
+        if(v===null||v===0)break; // stop at first empty/future month
+        usdMonthly.push(v);
+      }
+    }
+  }
+  return {cur,prev,base,totalUSD,prevUSD,totalKar,avgKar,thisKar,totalKarPct,avgKarPct,thisKarPct,totalBir,avgBir,thisBir,growTotal,growThis,dolKar,dolKarPct,fireSpeed,categories,assets,totalGainTL,benchmarks,months,planRows:planRowsParsed,karMonths,usdBaseline,usdMonthly};
 }
 
 function getDemoData(){return{
@@ -607,6 +639,8 @@ function getDemoData(){return{
     {ticker:'SG',kat:'Euro',val:565376,gainTL:4426,pct:0.0079,gunlukGetiri:null,aylikGetiri:null,portfoyPay:0.036,positions:[{}]},
   ],
   planRows:[{no:1,total:14080000},{no:2,total:14720000},{no:3,total:15380000},{no:4,total:16070000},{no:5,total:16780000},{no:6,total:17520000},{no:7,total:18280000},{no:8,total:19070000},{no:9,total:19880000},{no:10,total:20730000},{no:11,total:21600000},{no:12,total:22500000}],
+  usdBaseline:313201,
+  usdMonthly:[367681,370864,362730],
 };}
 
 function renderDashboard(d){
@@ -958,14 +992,59 @@ function renderTrend(d){
   const actP=[d.base,...mos.map(m=>m.total)];
   const plnP=[d.base,...d.planRows.slice(0,12).map(p=>p.total)];
   while(actP.length<allL.length)actP.push(null);
+  // USD series — aligned to same labels
+  const usdP=[d.usdBaseline!==null&&d.usdBaseline!==undefined?d.usdBaseline:null,...(d.usdMonthly||[])];
+  while(usdP.length<allL.length)usdP.push(null);
+  const hasUsd=usdP.some(v=>v!==null&&v!==undefined);
+  // Gradients
   const ga=ctx.createLinearGradient(0,0,0,215);ga.addColorStop(0,'rgba(201,165,76,.28)');ga.addColorStop(1,'rgba(201,165,76,0)');
   const gp=ctx.createLinearGradient(0,0,0,215);gp.addColorStop(0,'rgba(79,195,247,.1)');gp.addColorStop(1,'rgba(79,195,247,0)');
-  charts.trend=new Chart(ctx,{type:'line',data:{labels:allL,datasets:[
-    {label:'Portf\u00f6y',data:actP,borderColor:'#c9a54c',backgroundColor:ga,pointBackgroundColor:'#c9a54c',pointRadius:actP.map(v=>v!==null?4:0),pointHoverRadius:7,tension:0.4,fill:true,borderWidth:2.5,spanGaps:false},
-    {label:'Plan',data:plnP,borderColor:'#4fc3f7',backgroundColor:gp,pointBackgroundColor:'#4fc3f7',pointRadius:3,pointHoverRadius:5,tension:0.4,fill:true,borderWidth:1.5,borderDash:[5,3]},
-  ]},options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
-    plugins:{legend:{display:true,position:'top',align:'end',labels:{boxWidth:12,boxHeight:2,padding:12,color:'#c8c2b4',font:{size:11,family:'JetBrains Mono'}}},tooltip:{backgroundColor:'#191812',borderColor:'#2a2820',borderWidth:1,titleFont:{family:"'Source Sans 3',sans-serif",size:14},bodyFont:{family:"'Source Sans 3',sans-serif",size:14},callbacks:{label:c=>` ${c.dataset.label}: ${fNum(c.parsed.y)}`}}},
-    scales:{x:{grid:{display:false},ticks:{color:'#8a8478',maxRotation:0,font:{size:11}}},y:{grid:{color:'rgba(60,57,48,.7)'},ticks:{color:'#8a8478',callback:v=>(v/1e6).toFixed(1)+'M',font:{size:11}}}},animation:{duration:1500}}
+  const datasets=[
+    {label:'Portf\u00f6y',data:actP,borderColor:'#c9a54c',backgroundColor:ga,pointBackgroundColor:'#c9a54c',pointRadius:actP.map(v=>v!==null?4:0),pointHoverRadius:7,tension:0.4,fill:true,borderWidth:2.5,spanGaps:false,yAxisID:'y'},
+    {label:'Plan',data:plnP,borderColor:'#4fc3f7',backgroundColor:gp,pointBackgroundColor:'#4fc3f7',pointRadius:3,pointHoverRadius:5,tension:0.4,fill:true,borderWidth:1.5,borderDash:[5,3],yAxisID:'y'},
+  ];
+  if(hasUsd){
+    datasets.push({
+      label:'USD',data:usdP,
+      borderColor:'#5cf0c4',backgroundColor:'rgba(92,240,196,.05)',
+      pointBackgroundColor:'#5cf0c4',
+      pointRadius:usdP.map(v=>v!==null?3:0),pointHoverRadius:6,
+      tension:0.4,fill:false,borderWidth:2,spanGaps:false,
+      yAxisID:'y1'
+    });
+  }
+  const scales={
+    x:{grid:{display:false},ticks:{color:'#8a8478',maxRotation:0,font:{size:11}}},
+    y:{position:'left',grid:{color:'rgba(60,57,48,.7)'},ticks:{color:'#8a8478',callback:v=>(v/1e6).toFixed(1)+'M',font:{size:11}}}
+  };
+  if(hasUsd){
+    scales.y1={
+      position:'right',
+      grid:{drawOnChartArea:false},
+      ticks:{
+        color:'#5cf0c4',
+        callback:v=>'$'+(v>=1000?(v/1000).toFixed(0)+'K':Math.round(v)),
+        font:{size:11,family:'JetBrains Mono'}
+      }
+    };
+  }
+  charts.trend=new Chart(ctx,{type:'line',data:{labels:allL,datasets},
+    options:{responsive:true,maintainAspectRatio:false,interaction:{mode:'index',intersect:false},
+      plugins:{
+        legend:{display:true,position:'top',align:'end',labels:{boxWidth:12,boxHeight:2,padding:12,color:'#c8c2b4',font:{size:11,family:'JetBrains Mono'}}},
+        tooltip:{
+          backgroundColor:'#191812',borderColor:'#2a2820',borderWidth:1,
+          titleFont:{family:"'Source Sans 3',sans-serif",size:14},
+          bodyFont:{family:"'Source Sans 3',sans-serif",size:14},
+          callbacks:{label:c=>{
+            const isUsd=c.dataset.yAxisID==='y1';
+            return ` ${c.dataset.label}: ${isUsd?fUSD(c.parsed.y):fNum(c.parsed.y)}`;
+          }}
+        }
+      },
+      scales,
+      animation:{duration:1500}
+    }
   });
 }
 
