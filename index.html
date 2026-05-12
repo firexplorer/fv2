@@ -603,6 +603,10 @@ function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows]
   // ── USD timeline from TABLE sheet ──
   // Row 5 in TABLE: "TOPLAM TUTAR ($)". Column D (idx 3) = Baseline, E+ (idx 4+) = months.
   let usdBaseline=null, usdMonthly=[];
+  // ── Hybrid ETA inputs from TABLE ──
+  // usdKarRate: monthly USD profit rate (compounds in projection)
+  // usdBirikim: monthly USD savings contribution (adds linearly)
+  let usdKarRate=null, usdBirikim=null;
   if(tableRows&&tableRows.length){
     const usdRow=tableRows.find(r=>r&&r[0]&&/TOPLAM\s*TUTAR.*\$|TUTAR.*\(\s*\$\s*\)|USD\s*TUTAR/i.test(String(r[0])));
     if(usdRow){
@@ -613,8 +617,20 @@ function parseAll([kpiRows,portfoyRows,varlikRows,gerplanRows,benchRows,karRows]
         usdMonthly.push(v);
       }
     }
+    // Find rows by label (case/accent insensitive via normStr)
+    const findTblRow=(...keys)=>tableRows.find(r=>r&&r[0]&&keys.some(k=>normStr(r[0]).includes(normStr(k))));
+    const dolarBuyumeRow=findTblRow('DOLAR BUYUME','DOLAR B\u00dcY\u00dcME');
+    const aylikDolarKariRow=findTblRow('AYLIK DOLAR KARI');
+    const dolarKarOraniRow=findTblRow('DOLAR KAR ORANI');
+    // Column C (index 2) = Ortalama
+    const usdGrowthAvg=dolarBuyumeRow?parseNum(dolarBuyumeRow[2]):null;
+    const usdProfitAvg=aylikDolarKariRow?parseNum(aylikDolarKariRow[2]):null;
+    usdKarRate=dolarKarOraniRow?parseNum(dolarKarOraniRow[2]):null;
+    if(usdGrowthAvg!==null&&usdProfitAvg!==null){
+      usdBirikim=usdGrowthAvg-usdProfitAvg;
+    }
   }
-  return {cur,prev,base,totalUSD,prevUSD,totalKar,avgKar,thisKar,totalKarPct,avgKarPct,thisKarPct,totalBir,avgBir,thisBir,growTotal,growThis,dolKar,dolKarPct,fireSpeed,categories,assets,totalGainTL,benchmarks,months,planRows:planRowsParsed,karMonths,usdBaseline,usdMonthly};
+  return {cur,prev,base,totalUSD,prevUSD,totalKar,avgKar,thisKar,totalKarPct,avgKarPct,thisKarPct,totalBir,avgBir,thisBir,growTotal,growThis,dolKar,dolKarPct,fireSpeed,categories,assets,totalGainTL,benchmarks,months,planRows:planRowsParsed,karMonths,usdBaseline,usdMonthly,usdKarRate,usdBirikim};
 }
 
 function getDemoData(){return{
@@ -641,6 +657,8 @@ function getDemoData(){return{
   planRows:[{no:1,total:14080000},{no:2,total:14720000},{no:3,total:15380000},{no:4,total:16070000},{no:5,total:16780000},{no:6,total:17520000},{no:7,total:18280000},{no:8,total:19070000},{no:9,total:19880000},{no:10,total:20730000},{no:11,total:21600000},{no:12,total:22500000}],
   usdBaseline:313201,
   usdMonthly:[367681,370864,362730],
+  usdKarRate:0.0382,
+  usdBirikim:3070,
 };}
 
 function renderDashboard(d){
@@ -692,15 +710,30 @@ function renderFire(d){
     if(spd!==null&&spd!==0)speedEl.textContent=fUSD(spd)+'/ay';
     else{const fb=d.prevUSD>0?d.totalUSD-d.prevUSD:0;speedEl.textContent=fb!==0?fUSD(fb)+'/ay':'\u2014';}
   }
-  const monthlyUSD=d.fireSpeed>0?d.fireSpeed:(d.prevUSD>0&&d.totalUSD>d.prevUSD?d.totalUSD-d.prevUSD:d.totalUSD*0.01);
-  const rate=monthlyUSD/d.totalUSD;
-  if(rate>0){
-    let p=d.totalUSD,mo=0;
-    while(p<FIRE_TARGET_USD&&mo<600){p=p*(1+rate);mo++;}
+  // ── ETA: hybrid model (profit compounds, birikim adds linearly) when data available ──
+  // Formula: p_{n+1} = p_n * (1 + usdKarRate) + usdBirikim
+  // Fallback: pure compound on fireSpeed/totalUSD if hybrid inputs missing.
+  let mo=0, p=d.totalUSD;
+  const hasHybrid=(d.usdKarRate!==null&&d.usdKarRate!==undefined&&
+                   d.usdBirikim!==null&&d.usdBirikim!==undefined);
+  if(hasHybrid){
+    while(p<FIRE_TARGET_USD&&mo<600){
+      const next=p*(1+d.usdKarRate)+d.usdBirikim;
+      if(next<=p)break; // no progress (zero/negative rate AND zero/negative birikim)
+      p=next;mo++;
+    }
+  } else {
+    const monthlyUSD=d.fireSpeed>0?d.fireSpeed:(d.prevUSD>0&&d.totalUSD>d.prevUSD?d.totalUSD-d.prevUSD:d.totalUSD*0.01);
+    const rate=monthlyUSD/d.totalUSD;
+    if(rate>0){
+      while(p<FIRE_TARGET_USD&&mo<600){p=p*(1+rate);mo++;}
+    }
+  }
+  if(mo>0&&mo<600&&p>=FIRE_TARGET_USD){
     const y=Math.floor(mo/12),m=mo%12;
     const eta=new Date();eta.setMonth(eta.getMonth()+mo);
     set('fire-eta-val',y>0?`${y} YIL ${m} AY`:`${m} AY`);
-    set('fire-eta-sub',`~${eta.getFullYear()} \u00b7 ${fUSD(Math.max(0,Math.round(FIRE_TARGET_USD-d.totalUSD)))} kald\u0131`);
+    set('fire-eta-sub',`~${eta.getFullYear()} \u00b7 ${fUSD(Math.max(0,Math.round(FIRE_TARGET_USD-d.totalUSD)))} kald\u0131${hasHybrid?' \u00b7 hibrit':''}`);
   }else{set('fire-eta-val','\u2014');set('fire-eta-sub','Yeterli veri yok');}
 }
 
